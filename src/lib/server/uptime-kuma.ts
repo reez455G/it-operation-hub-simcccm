@@ -21,6 +21,7 @@ export interface UptimeKumaDnsMonitor {
   hostname: string;
   type: string;
   port?: string;
+  certDaysRemaining?: number;
   status: 'up' | 'down' | 'pending' | 'unknown';
   responseTime?: number;
 }
@@ -37,9 +38,10 @@ export interface UptimeKumaMonitorAlert {
   hostname: string;
   type: string;
   port?: string;
+  certDaysRemaining?: number;
   status: UptimeKumaDnsMonitor['status'];
   responseTime?: number;
-  reason: 'rto' | 'high-ping';
+  reason: 'rto' | 'high-ping' | 'ssl-expiring';
   severity: 'warning' | 'high';
   message: string;
   clock: string;
@@ -91,6 +93,13 @@ const monitorsCache = new Map<string, { expiresAt: number; data: UptimeKumaDnsMo
 const historyCache = new Map<string, { expiresAt: number; data: UptimeKumaMonitorHistoryResult }>();
 const pendingHistoryRequests = new Map<string, Promise<UptimeKumaMonitorHistoryResult>>();
 const pingSpikeThresholdMs = numberEnv('UPTIME_KUMA_SPIKE_THRESHOLD_MS', 100);
+
+export function resetUptimeKumaCaches(): void {
+  monitorAlertsCache = undefined;
+  monitorsCache.clear();
+  historyCache.clear();
+  pendingHistoryRequests.clear();
+}
 
 function parseLabels(labelText: string): Record<string, string> {
   const labels: Record<string, string> = {};
@@ -366,6 +375,7 @@ export async function getUptimeKumaDnsMonitors(): Promise<UptimeKumaDnsMonitorsR
         hostname: normalizeHost(monitor.hostname) ?? normalizeHost(monitor.url) ?? monitor.name,
         type: monitor.type,
         port: monitor.port && monitor.port !== 'null' ? monitor.port : undefined,
+        certDaysRemaining: monitor.certDaysRemaining,
         status: statusFromValue(monitor.status),
         responseTime: monitor.responseTime
       }))
@@ -389,7 +399,11 @@ export async function getUptimeKumaMonitorAlerts(): Promise<{ connected: boolean
   const now = new Date().toISOString();
 
   const alertMonitors = result.monitors
-    .filter((monitor) => monitor.status === 'down' || (monitor.responseTime !== undefined && monitor.responseTime >= thresholdMs));
+    .filter((monitor) => {
+      const sslExpiring = monitor.certDaysRemaining !== undefined && monitor.certDaysRemaining <= 7;
+      const highPing = monitor.responseTime !== undefined && monitor.responseTime >= thresholdMs;
+      return monitor.status === 'down' || highPing || sslExpiring;
+    });
 
   const histories = new Map<string, UptimeKumaMonitorHistoryResult>();
   await Promise.all(alertMonitors.slice(0, 20).map(async (monitor) => {
@@ -404,10 +418,13 @@ export async function getUptimeKumaMonitorAlerts(): Promise<{ connected: boolean
   const alerts = alertMonitors
     .map((monitor) => {
       const isRto = monitor.status === 'down';
+      const isSslExpiring = monitor.certDaysRemaining !== undefined && monitor.certDaysRemaining <= 7;
       const history = histories.get(monitor.monitorId);
       const clock = isRto
         ? history?.lastDown?.time ?? history?.latestBeat?.time ?? now
-        : history?.lastSpike?.time ?? history?.latestBeat?.time ?? now;
+        : isSslExpiring
+          ? history?.latestBeat?.time ?? now
+          : history?.lastSpike?.time ?? history?.latestBeat?.time ?? now;
 
       return {
         monitorId: monitor.monitorId,
@@ -415,13 +432,16 @@ export async function getUptimeKumaMonitorAlerts(): Promise<{ connected: boolean
         hostname: monitor.hostname,
         type: monitor.type,
         port: monitor.port,
+        certDaysRemaining: monitor.certDaysRemaining,
         status: monitor.status,
         responseTime: monitor.responseTime,
-        reason: isRto ? 'rto' : 'high-ping',
-        severity: isRto ? 'high' : 'warning',
+        reason: isRto ? 'rto' : isSslExpiring ? 'ssl-expiring' : 'high-ping',
+        severity: isRto || isSslExpiring ? 'high' : 'warning',
         message: isRto
           ? `${monitor.hostname} RTO / down`
-          : `${monitor.hostname} ping ${monitor.responseTime}ms ≥ ${thresholdMs}ms`,
+          : isSslExpiring
+            ? `${monitor.hostname} SSL expires in ${monitor.certDaysRemaining} day(s)`
+            : `${monitor.hostname} ping ${monitor.responseTime}ms ≥ ${thresholdMs}ms`,
         clock
       } satisfies UptimeKumaMonitorAlert;
     })

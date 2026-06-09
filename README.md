@@ -1,42 +1,82 @@
-# sv
+# IT Operation Hub
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+Internal SvelteKit dashboard for IT operations: overview, monitoring, DNS/Uptime Kuma, Zabbix, GoTicket, and closingan workflows.
 
-## Creating a project
+## What this app does
 
-If you're seeing this, you've probably already done this step. Congrats!
+- **Overview** dashboard with alerts, updates, meetings/UAT, DNS, incidents, and Zabbix summary
+- **Monitoring** hub for WS / API / VPN panels
+- **DNS Records** page with Uptime Kuma monitors, search, filters, sort, and ping history tooltip
+- **VPN Connection** page for Mikrotik L2TP/PPTP interfaces per center
+- **Zabbix** host detail, metrics, network stats, and tooltips
+- **Closingan** snapshot-based operational report with refresh/export
+- **Alerts** page that centralizes operational alerts
 
-```sh
-# create a new project
-npx sv create my-app
+## UI / architecture
+
+- Shared shell: `src/lib/components/AppShell.svelte`
+- Shared UI blocks: `src/lib/components/ops/*`
+- Shared layout data: `src/routes/+layout.server.ts`
+- Heavy external data is lazy-loaded where possible
+- Server-side cache is used for expensive API calls
+
+## Data sources
+
+- **SQLite** local DB for users, DNS records, updates, meetings, and closingan snapshots
+- **Zabbix** for host, metric, and alert data
+- **Uptime Kuma** for DNS / ping / TCP / HTTP monitors and history
+- **GoTicket** for incident summaries
+
+## Important routes
+
+- `/` – Overview
+- `/monitoring` – Monitoring hub
+- `/vpn-connection` – VPN detail tables
+- `/dns-records` – Uptime Kuma monitors
+- `/zabbix` – Zabbix hosts and metrics
+- `/closingan` – Closingan report
+- `/alerts` – Alert center
+
+## Setup
+
+### 1. Install dependencies
+
+```bash
+npm install
 ```
 
-To recreate this project with the same configuration:
+### 2. Configure environment
 
-```sh
-# recreate this project
-npx sv@0.15.3 create --template minimal --types ts --install npm ./
-```
+Copy `.env.example` to `.env` and fill the required values.
 
-## Developing
+Required integrations:
+- `ZABBIX_API_URL`, `ZABBIX_USER`, `ZABBIX_PASSWORD`
+- `UPTIME_KUMA_BASE_URL`, `UPTIME_KUMA_API_KEY`, `UPTIME_KUMA_USER`, `UPTIME_KUMA_PASSWORD`
+- `GOTICKET_API_BASE_URL`, `GOTICKET_EMAIL`, `GOTICKET_PASSWORD`
 
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
+### 3. Run the app
 
-```sh
+```bash
 npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
 ```
 
-## Building
+### 4. Build / check
 
-To create a production version of your app:
-
-```sh
+```bash
+npm run check
 npm run build
 ```
 
-You can preview the production build with `npm run preview`.
+## Notes
 
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+- Keep the initial page load light; move heavy API calls to dedicated endpoints.
+- Prefer shared shell/components instead of duplicating sidebar/topbar per page.
+- Use caching for Zabbix/Uptime Kuma history and summary requests.
+- DNS overview panel should show alert logs with relative timestamps.
+
+## Related docs
+
+- `docs/it-operations-hub-handoff.md`
+- `docs/uptime-kuma-history-pr.md`
+- `docs/goticket.md`
+- `docs/patching-2026-05-31.md`

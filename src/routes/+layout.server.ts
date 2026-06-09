@@ -3,7 +3,7 @@ import { getZabbixSummary } from '$lib/server/zabbix';
 import { getUptimeKumaMonitorAlerts } from '$lib/server/uptime-kuma';
 import type { LayoutServerLoad } from './$types';
 
-const opsShellPaths = new Set(['/', '/monitoring', '/vpn-connection', '/closingan', '/alerts', '/zabbix', '/dns-records']);
+const opsShellPaths = new Set(['/', '/morning-briefing', '/monitoring', '/vpn-connection', '/closingan', '/alerts', '/zabbix', '/dns-records']);
 
 export const load: LayoutServerLoad = async ({ cookies, url }) => {
   if (!opsShellPaths.has(url.pathname)) {

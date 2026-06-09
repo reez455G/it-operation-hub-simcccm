@@ -55,6 +55,7 @@
 
   const navItems: NavItem[] = [
     { label: 'Overview', href: '/', icon: 'O' },
+    { label: 'Morning Briefing', href: '/morning-briefing', icon: 'B' },
     { label: 'Monitoring', href: '/monitoring', icon: 'M' },
     { label: 'DNS Records', href: '/dns-records', icon: 'D' },
     { label: 'Closingan', href: '/closingan', icon: 'C' }

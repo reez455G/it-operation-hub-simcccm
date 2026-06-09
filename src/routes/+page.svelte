@@ -25,6 +25,7 @@
   let goticketConnected = $state(true);
   let goticketLoading = $state(false);
   let selectedIncident = $state<PageData['incidents'][0] | null>(null);
+  let dnsReconnectLoading = $state(false);
 
   $effect(() => {
     if (!incidentsInitialized) {
@@ -118,6 +119,54 @@
       clock: new Date().toISOString()
     }))
   );
+
+  const dnsAlertsOverview = $derived([...dnsAlerts].sort((a, b) => {
+    const priority: Record<string, number> = { 'ssl-expiring': 0, rto: 1, 'high-ping': 2 };
+    const aP = priority[a.reason] ?? 9;
+    const bP = priority[b.reason] ?? 9;
+    if (aP !== bP) return aP - bP;
+    return new Date(b.clock).getTime() - new Date(a.clock).getTime();
+  }));
+
+  async function reconnectUptimeKuma(): Promise<void> {
+    dnsReconnectLoading = true;
+    try {
+      const response = await fetch('/dns-records/reconnect', { method: 'POST' });
+      if (!response.ok) throw new Error('Reconnect failed');
+      location.reload();
+    } catch {
+      dnsReconnectLoading = false;
+    }
+  }
+
+  const zabbixLogText = (problem: PageData['zabbix']['problems'][number]): string => `${problem.name} ${problem.hosts.join(' ')}`.toLowerCase();
+
+  function isNetworkProblem(problem: PageData['zabbix']['problems'][number]): boolean {
+    const text = zabbixLogText(problem);
+    return /(network|net|traffic|link|wan|latency|packet|interface|throughput|drop|error|ping)/i.test(text);
+  }
+
+  function isDiskProblem(problem: PageData['zabbix']['problems'][number]): boolean {
+    const text = zabbixLogText(problem);
+    return /(disk|filesystem|fs|space|storage|partition|volume|used|90%)/i.test(text);
+  }
+
+  function isCpuRamProblem(problem: PageData['zabbix']['problems'][number]): boolean {
+    const text = zabbixLogText(problem);
+    const cpuRam = /(cpu|memory|ram|swap|load|utilization|vm\.memory|system\.cpu|high cpu|high memory)/i.test(text);
+    const excludeNetwork = /(network|net|traffic|link|wan|latency|packet|interface|throughput|drop|error|ping)/i.test(text);
+    const excludeDisk = /(disk|filesystem|fs|space|storage|partition|volume|used|90%)/i.test(text);
+    return cpuRam && !excludeNetwork && !excludeDisk;
+  }
+
+  const zabbixNetworkLogs = $derived(data.zabbix.problems.filter(isNetworkProblem).slice(0, 3));
+  const zabbixDiskLogs = $derived(data.zabbix.problems.filter(isDiskProblem).slice(0, 3));
+  const zabbixCpuRamLogs = $derived(data.zabbix.problems.filter(isCpuRamProblem).slice(0, 3));
+  const zabbixRows = $derived([
+    { title: 'Network Logs', subtitle: 'Network/interface/link related alerts', kicker: '1', tone: 'blue' as const, items: zabbixNetworkLogs },
+    { title: 'Disk Logs (>=90%)', subtitle: 'Filesystem capacity / disk pressure alerts', kicker: '2', tone: 'orange' as const, items: zabbixDiskLogs },
+    { title: 'CPU & RAM High', subtitle: 'High CPU or memory utilization alerts', kicker: '3', tone: 'red' as const, items: zabbixCpuRamLogs }
+  ]);
 </script>
 
 <svelte:head>
@@ -268,15 +317,18 @@
               <h2>DNS Records</h2>
               <p>{dnsAlerts.length ? `${dnsAlerts.length} alert log from Uptime Kuma` : 'Read-only monitors from Uptime Kuma'}</p>
             </div>
-            <div style="display: flex; gap: 10px;">
+            <div style="display: flex; gap: 10px; align-items: center;">
               <a href="/dns-records">View all</a>
+              <button class="refresh-btn dns-reconnect-btn" onclick={() => void reconnectUptimeKuma()} disabled={dnsReconnectLoading} type="button" aria-label="Reconnect Uptime Kuma" title="Reconnect Uptime Kuma">
+                {dnsReconnectLoading ? '…' : '↻'}
+              </button>
             </div>
           </div>
           <div class="activity-list">
-            {#if dnsAlerts.length > 0}
-              {#each dnsAlerts.slice(0, 5) as alert}
+            {#if dnsAlertsOverview.length > 0}
+              {#each dnsAlertsOverview.slice(0, 5) as alert}
                 <div class="dns-item alert-log">
-                  <span class="dns-type alert">{alert.reason === 'rto' ? 'RTO' : 'PING'}</span>
+                  <span class="dns-type alert">{alert.reason === 'rto' ? 'RTO' : alert.reason === 'ssl-expiring' ? 'SSL' : 'PING'}</span>
                   <div>
                     <strong>{alert.hostname}</strong>
                     <p>{alert.message} · {formatRelativeAlertTime(alert.clock)}</p>
@@ -325,43 +377,40 @@
           </div>
         </div>
 
-        <!-- Kategori Log Notif -->
-        <div class=\"zabbix-categories\" style=\"display: flex; gap: 8px; margin: 4px 0 12px;\">
-          <span class=\"cat-pill\" style=\"background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 700;\">Network</span>
-          <span class=\"cat-pill\" style=\"background: #fef3c7; color: #92400e; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 700;\">Disk</span>
-          <span class=\"cat-pill\" style=\"background: #fee2e2; color: #b91c1c; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 700;\">CPU/RAM</span>
-        </div>
-
-        {#if data.zabbix.problems.length > 0}
-          <div class="zabbix-list">
-            {#each data.zabbix.problems as problem}
-              <article class="zabbix-item">
-                <span class="zabbix-severity severity-{problem.severity}">{problem.severityLabel}</span>
+        <div class="zabbix-row-list">
+          {#each zabbixRows as row}
+            <article class="zabbix-row">
+              <div class="zabbix-row-head">
                 <div>
-                  <strong>{problem.name}</strong>
-                  <p>{problem.hosts.join(', ') || 'Unknown host'} · {formatRelativeAlertTime(problem.clock)}</p>
+                  <span class="zabbix-row-kicker">{row.kicker}</span>
+                  <strong>{row.title}</strong>
+                  <p>{row.subtitle}</p>
                 </div>
-              </article>
-            {/each}
-          </div>
-        {:else}
-          <div class="empty-state">
-            <strong>{data.zabbix.connected ? 'No open Zabbix problems' : 'Zabbix not connected'}</strong>
-            <p>{data.zabbix.connected ? 'All monitored hosts are clear.' : 'Set ZABBIX_API_URL, ZABBIX_USER, and ZABBIX_PASSWORD to enable this panel.'}</p>
-          </div>
-        {/if}
+                <span class="zabbix-row-badge {row.tone}">{row.items.length} logs</span>
+              </div>
 
-        <!-- Row Server Offline -->
-        {#if data.zabbix.availableHostCount < data.zabbix.hostCount}
-          <div class="offline-servers-panel" style="margin-top: 15px; border-top: 1px solid var(--ops-border); padding-top: 12px;">
-            <h3 style="font-size: 11px; color: #ef4444; font-weight: 800; margin-bottom: 8px; text-transform: uppercase;">Offline/Down Servers</h3>
-            <div class="offline-list">
-              <p style="font-size: 11px; color: var(--ops-secondary);">Ada {data.zabbix.hostCount - data.zabbix.availableHostCount} server yang statusnya tidak tersedia.</p>
-            </div>
-          </div>
-        {/if}
+              {#if row.items.length > 0}
+                <div class="zabbix-row-items">
+                  {#each row.items as problem}
+                    <article class="zabbix-item">
+                      <span class="zabbix-severity severity-{problem.severity}">{problem.severityLabel}</span>
+                      <div>
+                        <strong>{problem.name}</strong>
+                        <p>{problem.hosts.join(', ') || 'Unknown host'} · {formatRelativeAlertTime(problem.clock)}</p>
+                      </div>
+                    </article>
+                  {/each}
+                </div>
+              {:else}
+                <div class="empty-state zabbix-empty">
+                  <strong>No alerts in this category</strong>
+                  <p>Panel akan terisi saat ada problem sesuai kategori log.</p>
+                </div>
+              {/if}
+            </article>
+          {/each}
+        </div>
       </section>
-
       <section class="incident-strip panel">
         <div class="panel-header">
           <div>
@@ -1068,34 +1117,110 @@
     color: #c2410c;
   }
 
-  .zabbix-list {
+  .zabbix-row-list {
     display: grid;
-    gap: 7px;
+    gap: 8px;
+  }
+
+  .zabbix-row {
+    border: 1px solid var(--ops-border-soft);
+    border-radius: 10px;
+    background: var(--ops-surface-muted);
+    padding: 8px;
+  }
+
+  .zabbix-row-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    align-items: flex-start;
+    margin-bottom: 6px;
+  }
+
+  .zabbix-row-kicker {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #dbeafe;
+    color: #1d4ed8;
+    font-size: 10px;
+    font-weight: 900;
+    margin-bottom: 3px;
+  }
+
+  .zabbix-row strong {
+    display: block;
+    font-size: 12px;
+    letter-spacing: -0.01em;
+  }
+
+  .zabbix-row p {
+    margin: 1px 0 0;
+    color: var(--ops-secondary);
+    font-size: 10px;
+  }
+
+  .zabbix-row-badge {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    padding: 3px 7px;
+    font-size: 10px;
+    font-weight: 900;
+    white-space: nowrap;
+  }
+
+  .zabbix-row-badge.blue {
+    background: #dbeafe;
+    color: #1d4ed8;
+  }
+
+  .zabbix-row-badge.orange {
+    background: #ffedd5;
+    color: #c2410c;
+  }
+
+  .zabbix-row-badge.red {
+    background: #fee2e2;
+    color: #b91c1c;
+  }
+
+  .zabbix-row-items {
+    display: grid;
+    gap: 6px;
   }
 
   .zabbix-item {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     border: 1px solid var(--ops-border-soft);
-    border-radius: 9px;
-    background: var(--ops-surface-muted);
-    padding: 8px;
+    border-radius: 8px;
+    background: var(--ops-surface);
+    padding: 7px;
   }
 
   .zabbix-item strong {
     display: block;
-    font-size: 12px;
+    font-size: 11px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .zabbix-item p {
-    margin: 2px 0 0;
+    margin: 1px 0 0;
     color: var(--ops-secondary);
-    font-size: 11px;
+    font-size: 10px;
+  }
+
+  .zabbix-empty {
+    padding: 10px;
   }
 
   .zabbix-severity {
@@ -1187,6 +1312,12 @@
     border-color: #93c5fd;
     background: #dbeafe;
     color: #1e40af;
+  }
+
+  .dns-reconnect-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
   }
 
   .refresh-btn:disabled {
